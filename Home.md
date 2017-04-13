@@ -42,7 +42,7 @@ retrieve node objects by uid with ```ik_node_find_child()```
 In order to mark a node as an effector, you must create and attach an effector
 object  using  ```ik_effector_create()``` and ```ik_node_attach_effector()```.
 
-![](images/effector_node.png)
+[[images/effector_node.png]]
 
 ```cpp
 /* create a tree with 8 nodes */
