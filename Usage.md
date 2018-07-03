@@ -1,17 +1,15 @@
 # Overview
 
-The library was designed such that the only visible symbol exported at all is a symbol called ```ik``` (or whatever you set IK_API_NAME to). This is a hierarchical structure that exposes all of the library's functionality through function pointers.
+The general idea to using this library can be summarized into three steps:
+  1. **Setup:** Choose an appropriate algorithm, set the appropriate solver features, and create a tree.
+  2. **Solve:** Copy positions and rotations from your tree into the solver's tree and call ```solve()```
+  3. **Retrieve:** Copy the new positions and rotations from the solver's tree back into your own.
 
-There are three parts to using this library.
-  1. Creating and maintaining the tree structure.
-  2. Setting up the solver and solving.
-  3. Applying the solution back to your own tree structure.
-
-The  tree  is essentially your interface to the  solver.  You  must  copy  the
-positions and rotations that need  solving  into the tree, solve, and retrieve
-the solutions from the tree again.
+Steps 2. and 3. can be repeated over and over for every frame. If the tree changes (e.g. nodes are added or removed) you will have to revisit parts of step 1.
 
 ## Static Interface
+
+The library was designed such that the only visible symbol exported at all is a symbol called ```ik``` (or whatever you set IK_API_NAME to). This is a hierarchical structure that exposes all of the library's functionality through function pointers. Every function you can call will be of the form ```ik.interface_name.function_name```.
 
 ### Initializing the library
 
@@ -22,39 +20,46 @@ if (ik.init() != IK_OK)
     error("Failed to initialize IK");
 ```
 
-You can call ```init()``` multiple times. The library keeps track of how many times it was initialized. You just have to make sure to de-initialize it the same number of times:
+You can call ```init()``` multiple times. The library keeps track of how many times it was initialized. Notice however that if ```init()``` fails, you should skip the corresponding call to ```deinit()```.
 
 ```c
 int memory_leaks = ik.deinit();
 ```
 
-The ```deinit()``` function will return the number of memory leaks if IK_MEMORY_DEBUGGING is enabled. This may or may not be interesting to you. You can also safely ignore the return value. Under normal conditions, "0" should always be returned.
+If you called ```init()``` more than once, then the "last" call to ```deinit()``` is the one that will de-initialize the library. It returns the number of memory leaks if IK_MEMORY_DEBUGGING is enabled. This may or may not be interesting to you and it is safe to ignore the return value. Under normal conditions, "0" should always be returned.
 
 ### Logging
 
 The library will generate various log messages (warnings and statistics), which are silenced by default. If you are interested in listening to what the library has to say, you can initialize the log with:
 
 ```c
-if (ik.init() != IK_OK)
-    error("Failed to initialize IK");
 if (ik.log.init() != IK_OK)
     error("Failed to initialize IK logging");
 ```
 
 The library will make an effort to inform you if something is configured wrong, or if you use something in the wrong way, so it is recommended to enable logging at least in debug mode. The messages are written to stdout by default. See the section on callback interfaces to register you own message handler if you want to route the messages elsewhere.
 
+The log supports 5 different levels of severity: ```DEBUG```, ```INFO```, ```WARNING```, ```ERROR``` and ```FATAL```. For debug builds, the severity is set to ```DEBUG``` by default. For release build, it is set to ```INFO```. Messages logged below the severity level are discarded.
+
+```c
+ik.log.set_severity(IK_WARNING); /* Only interested in warnings, errors and fatals */
+```
+
 If you want to log your own messages into this message stream, you can do so with the ```message``` function:
 
 ```c
-ik.log.message("Hello IK log!");
+ik.log.message("iHello IK log!");
 ```
 
-Make sure to deinit the log before de-initializing the library. You can of course de-initialize the log without having to de-initialize the IK library as a whole.
+Notice the "i" prefixing the "Hello IK log!" message. The first character in the string specifies severity level. Here, "i" means "info". Valid characters are ```d```, ```i```, ```w```, ```e```, or ```f```. Specifying no character causes the message to not be filtered.
+
+You need to call the log's ```deinit()``` function in your cleanup code:
 
 ```
 ik.log.deinit();
-ik.deinit();
 ```
+
+As with ```ik.init()```, ```ik.log.init()``` also keeps track of how many times you called it and every successful call must be matched with a corresponding ```ik.log.deinit()```.
 
 ### Build info
 
@@ -75,16 +80,17 @@ const char* a  = ik.info.all();            /* Returns everything above as a sing
 
 You can run unit tests through the ```ik.tests``` interface.
 
-```if (ik.tests.run() != IK_OK)
+```c
+if (ik.tests.run() != IK_OK)
     error("Oh oh, unit tests failed!");
 ```
 
-Note that the library needs to be built with ```IK_TESTS=ON```. If this is not the case then the ```IK_BUILT_WITHOUT_TESTS``` error code is returned.
+```ik.tests.run()``` will return the error codes ```IK_UNIT_TESTS_FAILED``` if any tests fail, or ```IK_BUILD_WITHOUT_TESTS``` if ```IK_TESTS=OFF``` was specified during CMake configuration. If all tests pass, ```IK_OK```  is returned.
 
 ## Creating a solver
 
-A quick note on "static/dynamic interfaces": Library-level functions such as
-```ik.init()``` or ```ik.message.log()``` are globally accessible and/or store
+A quick note on "static" and "dynamic" interfaces: Library-level functions such as
+```ik.init()``` or ```ik.log.message()``` are globally accessible and/or store
 their state globally. We refer to the interface that exposes these functions as
 a "static interface". A lot of the API however requires context before it can
 call the correct functions. This is the case with solver, node, effector and
@@ -96,7 +102,7 @@ to as a "dynamic interface".
 Confused? Don't worry. You will see what I mean momentarily.
 
 First, let's talk about solvers. As of this writing, there are four algorithms
-available, each has a specific use case with pros and cons:
+available, one of which is not feature complete (MSS). Each has a specific use case with pros and cons:
   + **IK\_ONE\_BONE**: As the name implies, this solver rotates bones so they point
     towards a target position. This is useful for things like eyeballs,
     rotating heads, pointing guns in a direction, etc.
@@ -113,12 +119,14 @@ available, each has a specific use case with pros and cons:
     driving animations on organic creatures.
   + **IK\_MSS**: A mass-spring based solver. Produces excellent looking results for
     organic creatures and is reasonably fast. Supports constraints, target
-    rotations, and multiple end effectors. MSS is a mass-distribution-aware
-    physically based model. Each joint specifies how "heavy" it is, making heavier
+    rotations, and multiple end effectors. MSS is a physically based model that is aware
+    of the model's distribution of mass. Each joint specifies how "heavy" it is, making heavier
     nodes react slower than lighter nodes to approximate how a real organic joint
     might behave. The IK library provides a method for automatically calculating
     joint masses, however, it is recommended to tweak and set these values manually
     for optimal results.
+
+(MSS is under heavy development and is not exposed through the API yet).
 
 Once you have chosen which algorithm you want to use, you can create the solver object:
 
@@ -126,13 +134,13 @@ Once you have chosen which algorithm you want to use, you can create the solver 
 ik_solver_t* solver = ik.solver.create(IK_FABRIK);
 ```
 
-The solver exposes a  host  of  different  features  which  can be enabled and
+The solver has a few properties and  features  which  can be enabled and
 disabled according to your requirements.
 
 First and foremost, you  will want to set the maximum number of iterations and
 tolerance:
 
-```cpp
+```c
 solver->max_iterations = 20;
 solver->tolerance = 1e-3;
 ```
@@ -152,7 +160,7 @@ The solver also has a set of flags you can enable or disable. These flags are:
   + **IK\_ENABLE\_TARGET\_ROTATIONS**: When enabled, the effectors will try to match the target rotation (specified by ```effector->target_rotation```) as well as the target position. When disabled, the solver will only try to reach the target's position.
   + **IK\_ENABLE\_JOINT\_ROTATIONS**: (Enabled by default) Required for skinned models. When enabled, solvers that work entirely with positions (FABRIK, MSS) will calculate the correct joint rotations as a post processing step. When disabled, these solvers will only calculate positions and ```node->rotation``` will be left untouched. Solvers that require joint rotations will calculate them anyway (ONE\_BONE, TWO\_BONE, CCD).
 
-You can enable or disable features at any point by setting or clearing the flag:
+You can enable or disable features at any point by setting or clearing one of the appropriate flags listed above. Here is an example:
 
 ```c
 solver->flags |= IK_ENABLE_CONSTRAINTS;  /* We want constraint support */
@@ -195,21 +203,21 @@ retrieve node objects by uid with ```solver->node->find_child()```
 Node positions are specified in **local space** and can be changed at any point:
 
 ```c
-node->position = ik_vec3(0, 1, 0);
-node->rotation = ik_quat(1, 0, 0, 0);
+node->position = ik.vec3.vec3(0, 1, 0);
+node->rotation = ik.quat.quat(1, 0, 0, 0);
 ```
 
-Note however that if you change the position and the distance to the previous
-node changes, you will have to call ```ik.solver.calculate_segment_lengths()```
+Note however that if you change the position and the **distance to the previous
+node changes**, you will have to call ```ik.solver.calculate_segment_lengths()```
 once to update the internal distances.
 
-You may need to store user specific data per node:
+You may have a requirement to store user specific data per node. For this you can write to the ```node->user_data``` field
 
 ```c
 node->user_data = some_user_specific_structure;
 ```
 
-so you can then retrieve it later on when applying the solved results back to your scene.
+so you can retrieve it later on when applying the solved results back to your scene (see the section on solvers below on how that works).
 
 You will need to mirror the same structure  present  in your project (assuming
 your project is using a scene graph or something similar). Whether you do this
@@ -218,7 +226,7 @@ when relevant parts of your  scene  graph  become  "dirty"  is  up to you. The
 former approach is recommended  if  your  scene  graph is expected to change a
 lot. The  latter  is  of  course  easier  to  implement.
 
-Important: Whenever you change the tree in any way you need to call
+**Important:** Whenever you change the tree in any way you need to call
 ```ik.solver.rebuild()``` to update internal structures. Failing to do so will
 result in segfaults.
 
@@ -270,12 +278,14 @@ nlerping,  which  causes  the weight to rotate around the next  subbase  joint
 (using  nlerping).  This   feature   can  be  enabled  by  setting  the  flag:
 
 ```cpp
-effector->flags |= EFFECTOR_WEIGHT_NLERP;
+effector->flags |= IK_WEIGHT_NLERP;
 ```
 
 Here you can see two transition results, with and without nlerping enabled.
 
 [[images/with_nlerp.gif]] [[images/without_nlerp.gif]]
+
+TODO: IK_IGNORE_PARENT_ROTATION
 
 ## Invoking the solver
 
@@ -295,6 +305,8 @@ void MyGame::Solve()
 
     if (distances_between_nodes_changed())
         ik.solver.update_distances(solver);
+
+    my_effector->target_position = Get3DMousePosition();
 
     ik.solver.solve(solver);
     ik.solver.iterate_affected_nodes(solver, apply_nodes_to_scene);
@@ -316,19 +328,18 @@ already calls this function.
 
 The function ```apply_nodes_to_scene()``` is passed to
 ```ik.solver.iterate_affected_nodes()``` as a callback function, which will be
-called for every node in the tree breadth first. It is assumed that
+called for every node in the tree breadth first. The example code above assumes that
 ```node->user_data``` was previously initialized with a pointer to a
 ```MyGameNode``` object. This is the mechanism with which to copy data from the
 ik library's tree to your game's tree.
 
 If you were to execute the code above, you would obtain  a more "continuous" solution of
-the IK problem where each calculation uses the previous solution as a base for
-the next solution, because this library calculates the positions and rotations in-place. Here is an example of what it might look like:
+the IK problem. We're never actually copying any new positions into the solver's tree; the positions and rotations from the last ```solve()``` are still there and are being used as a basis for the next solution. Here is an example of what it might look like:
 
 [[images/without_reset.gif]]
 
 A lot of the time you may want to reset the tree to its  "initial  pose"  (the
-positions and rotations that existed before the  last solve). In order to do this, the library provides two functions: ```solver->node->duplicate()``` and ```solver->node->copy_tree_from()```.
+positions and rotations that existed before the  last solve). In order to do this, the library provides two functions: ```duplicate()``` and ```copy_tree_from()```.
 ```cpp
 static void apply_nodes_to_scene(struct ik_node_t* ikNode)
 {
@@ -344,6 +355,8 @@ void MyGame::Solve()
         originalTree_ = solver->node->duplicate(solver->tree);
         ik.solver.rebuild(solver);
     }
+    
+    my_effector->target_position = Get3DMousePosition();
 
     solver->node->copy_data(solver->tree, originalTree_);
     ik.solver.solve(solver);
@@ -359,7 +372,7 @@ have  a  tendency  to  snap  back   into   its   original  pose  if  possible:
 
 [[images/with_reset.gif]]
 
-This  is  typically the desired mode of  operation  for  animated  characters: You should apply the current pose to your skeleton, then you should copy those positions and rotations into the solver's tree, solve, and copy them back again into the skeleton. Here's what that might look like:
+This  is  typically the desired mode of  operation  for  animated  characters: Apply the current pose to your skeleton, copy those positions and rotations into the solver's tree, solve, and copy them back again into the skeleton. Here's what that might look like in code:
 
 ```c
 static void apply_nodes_to_scene(struct ik_node_t* ikNode)
@@ -368,7 +381,7 @@ static void apply_nodes_to_scene(struct ik_node_t* ikNode)
     node->SetLocalPosition(ikNode->position);
     node->SetLocalRotation(ikNode->rotation);
 }
-static void apply_nodes_to_scene(struct ik_node_t* ikNode)
+static void apply_scene_to_nodes(struct ik_node_t* ikNode)
 {
     MyGameNode* node = (MyGameNode*)ikNode->user_data;
     ikNode->position = node->GetLocalPosition();
@@ -386,19 +399,18 @@ void MyGame::Solve()
 ```
 
 There are some  flags  that should be set depending on your needs. By default,
-the  solver  will  not calculate final rotations. This is undesired if you are
-solving IK for a skinned character for example. To fix this, you  must add the
-following flag.
+the  solver  will  calculate final rotations. This is desired if you are
+solving IK for a skinned character for example, but has a considerable performance impact if you are using FABRIK or MSS. If you don't care about the orientation of joints, consider clearing this flag:
 
 ```cpp
-solver->flags |= SOLVER_CALCULATE_FINAL_ROTATIONS;
+solver->flags &= ~IK_CALCULATE_JOIN_ROTATIONS;
 ```
 
-The result with and without final rotations:
+The result with and without final rotations, respectively:
 
 [[images/with_final_rotations.gif]] [[images/without_final_rotations.gif]]
 
-By default the solver will also disregard  target  rotations (which can be set
+By default the solver will disregard  target  rotations (the solver will try to match the last bone to the rotation set
 via ```effector->target_rotation```).  This  can  be  enabled  by  setting the
 following flag:
 
@@ -406,122 +418,25 @@ following flag:
 solver->flags |= SOLVER_CALCULATE_TARGET_ROTATIONS;
 ```
 
-The result:
+The result: Notice how towards the end we are able to rotate the target and the chain of bones tries to match that rotation:
 
 [[images/target_rotations.gif]]
 
-## Reading and writing positions
+## Constraints
 
-How do you get data into and  out  of the tree? ```ik_solver_iterate_tree()```
-is your answer.
+(Not implemented as of this writing)
 
-```cpp
-/* Writes transforms from an external project into the solver's tree */
-void write_transforms_callback(struct ik_node_t* ik_node)
-{
-    MyAwesomeNode* node = (MyAwesomeNode*)ik_node->user_data;
-    ik_node->initial_position = node->getPosition();
-    ik_node->initial_rotation = node->getRotation();
-}
+## Transform (global vs local space)
 
-/* Reads solved transforms from the solver's tree to our external project */
-void read_solved_data_callback(struct ik_node_t* ik_node)
-{
-    MyAwesomeNode* node = (MyAwesomeNode*)ik_node->user_data;
-    node->setPosition(ik_node->position);
-    node->setRotation(ik_node->rotation);
-}
-```
-
-This code  assumes  we  have a scene graph composed of ```MyAwesomeNode``` C++
-objects.  During tree mirroring, we make sure to  store  the  pointer  to  the
-corresponding C++ node into ```ik_node->user_data```  so  it  can be retrieved
-later in the callback functions.
+If  you  require  the  current transforms  to  be in global space instead of local space, you can use the ```ik.transform``` interface to transform the solver's tree between these two spaces:
 
 ```cpp
-for (every node in my scene graph)
-{
-    struct node_t* ik_node = ik_node_create(myNode->getUID());
-    ik_node->user_data = myNode; /* important for callbacks */
-    /* ..... */
-}
+ik.solver.solve(solver);
+
+/* want to apply results in global space instead of in local space */
+ik.transform.local_to_global(solver->tree);
+ik.solver.iterate_affected_nodes(solver);
+ik.transform.global_to_local(solver->tree); /* if you won't be writing new positions and rotations to the solver's tree for the next solve(), you need to transform back */
 ```
 
-Now it is a simple matter  of  calling  ```ik_solver_iterate_tree()```  at the
-appropriate times.
-
-```cpp
-if (tree_was_modified_in_some_way())
-    ik_solver_rebuild_data(solver);
-
-/* 
- * Copy transforms from our tree into IK tree. Note that this step is only
- * necessary if the initial pose has changed in some way (e.g. an animated
- * object).
- */
-solver->iterate_node = write_transforms_callback;
-ik_solver_iterate_tree(solver);
-
-ik_solver_reset_solved_data(solver);
-ik_solver_solve(solver);
-
-/* copy results from IK tree back into our scene graph */
-solver->iterate_node = read_solved_data_callback;
-ik_solver_iterate_tree(solver);
-
-```
-
-## Optimisation?
-
-The attentive readers might have noticed  the  unnecessary  copies  being made
-here. Why copy the updated initial pose into the tree's initial slots and then
-copy   those    transforms    into    the    current   transform   slots   via
-```ik_solver_reset_solved_data()```?  We could instead modify the callback  to
-write   the    update    initial   pose   into   ```ik_node->position```   and
-```ik_node->rotation```  and skip calling  ```ik_solver_reset_solved_data()```
-entirely!
-
-```cpp
-/* Writes transforms from an external project into the solver's tree */
-void write_transforms_callback(struct ik_node_t* ik_node)
-{
-    MyAwesomeNode* node = (MyAwesomeNode*)ik_node->user_data;
-    /*ik_node->initial_position = node->getPosition();*/
-    /*ik_node->initial_rotation = node->getRotation();*/
-    ik_node->position = node->getPosition();
-    ik_node->rotation = node->getRotation();
-}
-```
-
-Then:
-
-```cpp
-if (tree_was_modified_in_some_way())
-    ik_solver_rebuild_data(solver);
-
-/* copy transforms from our scene graph directly into current transforms */
-solver->iterate_node = write_transforms_callback;
-ik_solver_iterate_tree(solver);
-
-ik_solver_solve(solver);
-
-/* copy results from IK tree back into our scene graph */
-solver->iterate_node = read_solved_data_callback;
-ik_solver_iterate_tree(solver);
-
-```
-
-## Global and Local Space
-
-The solver needs  to  work  in  global  space.  If  you  require  the  current
-transforms  to  be in local space instead of global space, there are two  node
-functions that allow you to go to and from local space.
-
-```cpp
-ik_solver_solve(solver);
-
-/* want to apply results in local space instead of in global */
-ik_node_global_to_local(solver->tree);
-ik_solver_iterate_tree(solver);
-ik_node_local_to_global(solver->tree); /* required for the next sover invokation */
-```
+## 
