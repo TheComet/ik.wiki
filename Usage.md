@@ -37,7 +37,7 @@ if (ik.log.init() != IK_OK)
     error("Failed to initialize IK logging");
 ```
 
-The library will make an effort to inform you if something is configured wrong, or if you use something in the wrong way, so it is recommended to enable logging at least in debug mode. The messages are written to stdout by default. See the section on callback interfaces to register you own message handler if you want to route the messages elsewhere.
+The library will make an effort to inform you if something is configured wrong, or if you use something in the wrong way, so it is recommended to enable logging at least in debug mode. The messages are written to stdout by default. See the section on callback interfaces to register your own message handler if you want to route the messages elsewhere.
 
 The log supports 5 different levels of severity: ```DEBUG```, ```INFO```, ```WARNING```, ```ERROR``` and ```FATAL```. For debug builds, the severity is set to ```DEBUG``` by default. For release build, it is set to ```INFO```. Messages logged below the severity level are discarded.
 
@@ -298,7 +298,7 @@ static void apply_nodes_to_scene(struct ik_node_t* ikNode)
     node->SetLocalPosition(ikNode->position);
     node->SetLocalRotation(ikNode->rotation);
 }
-void MyGame::Solve() 
+void MyGame::Solve()
 {
     if (tree_was_modified_in_some_way())
         ik.solver.rebuild(solver);
@@ -347,7 +347,7 @@ static void apply_nodes_to_scene(struct ik_node_t* ikNode)
     node->SetLocalPosition(ikNode->position);
     node->SetLocalRotation(ikNode->rotation);
 }
-void MyGame::Solve() 
+void MyGame::Solve()
 {
     if (tree_was_modified_in_some_way())
     {
@@ -355,7 +355,7 @@ void MyGame::Solve()
         originalTree_ = solver->node->duplicate(solver->tree);
         ik.solver.rebuild(solver);
     }
-    
+
     my_effector->target_position = Get3DMousePosition();
 
     solver->node->copy_data(solver->tree, originalTree_);
@@ -387,7 +387,7 @@ static void apply_scene_to_nodes(struct ik_node_t* ikNode)
     ikNode->position = node->GetLocalPosition();
     ikNode->rotation = node->GetLocalRotation();
 }
-void MyGame::Solve() 
+void MyGame::Solve()
 {
     if (tree_was_modified_in_some_way())
         ik.solver.rebuild(solver);
@@ -402,8 +402,8 @@ There are some  flags  that should be set depending on your needs. By default,
 the  solver  will  calculate final rotations. This is desired if you are
 solving IK for a skinned character for example, but has a considerable performance impact if you are using FABRIK or MSS. If you don't care about the orientation of joints, consider clearing this flag:
 
-```cpp
-solver->flags &= ~IK_CALCULATE_JOIN_ROTATIONS;
+```c
+solver->flags |= IK_ENABLE_JOINT_ROTATIONS;
 ```
 
 The result with and without final rotations, respectively:
@@ -414,8 +414,8 @@ By default the solver will disregard  target  rotations (the solver will try to 
 via ```effector->target_rotation```).  This  can  be  enabled  by  setting the
 following flag:
 
-```cpp
-solver->flags |= SOLVER_CALCULATE_TARGET_ROTATIONS;
+```c
+solver->flags |= IK_ENABLE_TARGET_ROTATIONS;
 ```
 
 The result: Notice how towards the end we are able to rotate the target and the chain of bones tries to match that rotation:
@@ -439,4 +439,3 @@ ik.solver.iterate_affected_nodes(solver);
 ik.transform.global_to_local(solver->tree); /* if you won't be writing new positions and rotations to the solver's tree for the next solve(), you need to transform back */
 ```
 
-## 
