@@ -71,21 +71,19 @@ void main() {
     ik_log_init();
 
     /* create a 2-bone structure */
-    ik_node* base = ik_node_create(ik_uid(0));
-    ik_node* mid = ik_node_create_child(base, ik_uid(1));
-    ik_node* tip = ik_node_create_child(mid, ik_uid(2));
+    struct ik_node* base = ik_node_create(ik_uid(0));
+    IK_INCREF(base); /* Always have to take ownership of root node */
+    struct ik_node* mid = ik_node_create_child(base, ik_uid(1));
+    struct ik_node* tip = ik_node_create_child(mid, ik_uid(2));
 
     /* attach an end-effector to the tip node */
-    ik_effector* e1 = ik_node_create_effector(tip);
+    struct ik_effector* e1 = ik_node_create_effector(tip);
 
     /* attach an algorithm to the base node */
-    ik_algorithm* a1 = ik_node_create_algorithm(base, IK_TWO_BONE);
+    struct ik_algorithm* a1 = ik_node_create_algorithm(base, IK_TWO_BONE);
     
-    /* Have to take ownership of the base node. Everything else is "borrowed" memory */
-    IK_INCREF(base);
-
     /* Now, create the solver */
-    ik_solver* s1 = ik_solver_build(tree);
+    struct ik_solver* s1 = ik_solver_build(tree);
     IK_INCREF(s1);  /* again, we have to take ownership of the solver */
 
     /* 
@@ -148,13 +146,15 @@ void main() {
 }
 ```
 
-Ok, there are some things to talk about here.
+There are some things to talk about here.
+
+### Node UIDs and User Data
 
 ```c
 ik_node* base = ik_node_create(ik_uid(0));
 ```
 
-Every node within the tree must be uniquely identifiable. This is achieved by either providing a GUID type, which is just an unsigned integer, or you can provide a pointer to user data, which is used as the GUID instead. You cannot set both at the same time, because internally, the node stores this data as:
+Every node within the tree must be uniquely identifiable. This is achieved by either providing a UID type, which is just an unsigned integer, or you can provide a pointer to user data, which is used as the UID instead. You cannot set both at the same time, because internally, the node stores this data as:
 
 ```c
 union ik_node_user_data {
@@ -166,12 +166,161 @@ union ik_node_user_data {
 The data can later be accessed again through the node pointer:
 ```c
 printf("Node ID: %d\n", base->user.uid);
+/* or */
+printf("Node user pointer: 0x%p\n", base->user.ptr);
 ```
 
 You may want to store a pointer to some context (e.g. `` this``` pointer to a C++ object) instead of an ID, so the call would look like this instead:
 ```c
-void* ctx = get_context();
+void* ctx = MyContext();
 ik_node* base = ik_node_create(ik_ptr(ctx));
 ```
 
+Keep in mind that you can't store the same pointer into different nodes, though, otherwise those nodes are no longer uniquely identifiable. If this is something that you actually need to be able to do, then please contact me (make an issue on github) and I can make the change.
+
+### Reference Counting
+
+```c
+IK_INCREF(base); /* Always have to take ownership of root node */
+```
+
+All functions in this library return what we call a "borrowed" reference. Even functions that create new objects return borrowed references. This might seem counter-intuitive (why would you not own the object you just allocated?), but you'll soon see that it makes the whole API more consistent and thus, less error-prone.
+
+Additionally, there are no "reference stealing" functions in this library, that is, functions that transfer ownership from the caller. If you incref an object, you can rely on the fact that you are also responsible for decref'ing that object again.
+
+We're cheating a little bit in the example code above. We only really own ```base``` and ```s1```, because those are the only objects we called ```IK_INCREF()``` on. All of the other objects (```mid```, ```tip```, ```e1```, and ```a1```) are borrowed references and could be deleted at any time. So strictly speaking, the example code is semantically incorrect.
+
+The reason why it works anyway is because we know that the base node owns a reference to its child node ```mid```. As long as we hold a reference to ```base```, ```mid``` will continue to live. This is also true for ```tip``` and all of the other objects part of the tree.
+
+The solver object ```s1``` is not part of the tree, though, so we must take ownership of it before using it.
+
+I intentionally wrote the example the hard way to show you how it works on the lowest level. If you are using C++ then you can automate this reference counting process by including ```"ik/cpputils.hpp"``` and using the ```ik::Ref``` class:
+
+```c
+#include "ik/cpputils.hpp"
+
+int main() {
+    ik::Ref<ik_node> base = ik_node_create(ik_guid(0));
+    ik::Ref<ik_node> mid = ik_node_create_child(base, ik_guid(1));
+    ik::Ref<ik_node> tip = ik_node_create_child(mid, ik_guid(2));
+    ik::Ref<ik_effector> e1 = ik_node_create_effector(tip);
+    ik::Ref<ik_algorithm> a1 = ik_node_create_algorithm(base, IK_TWO_BONE);
+    ik::Ref<ik_solver> s1 = ik_solver_build(base);
+
+    e1->target_position = ...;
+    base->position = ...;
+    mid->position = ...;
+    /* etc */
+}```
+
+Here it becomes clear why ```ik_node_create()``` must return a borrowed reference. If the API included functions that returned new references mixed with functions that returned borrowed references, then the caller would have to somehow specify how they wish to acquire a reference (either by stealing it or by incref'ing it).
+
+### OK But why even have reference counting?
+
+Version 1.1 of the library used a hierarchical ownership approach. This sounded good on paper but it became an immense pain to write wrappers or script bindings for the library, because you had to deal with nodes being deleted outside of your control. Reference counting solves the issue of script objects trying to own internal IK objects.
+
+### Creating child nodes
+
+```c
+struct ik_node* mid = ik_node_create_child(base, ik_uid(1));
+struct ik_node* tip = ik_node_create_child(mid, ik_uid(2));
+```
+
+This is self explanatory. Again, the returned objects are borrowed references, but the parent node is holding a reference to them so as long as we own the root node then all child nodes are guaranteed to exist.
+
+```ik_node_create_child()``` is short-hand for:
+
+```c
+struct ik_node* mid = ik_node_create(ik_uid(1));
+ik_node_link(base, mid);  /* base incref's mid */
+```
+
+### Setting node positions and rotations
+
+All node positions and rotations are set in **local space**. Node positions are represented as a 3 dimensional vector type and rotations as a quaternion.
+
+### End-effectors
+
+Effectors are used to set the target position and rotation of a node.
+
+In order to mark a node as an end-effector, you must create and attach an effector object:
+
+```c
+/* attach an end-effector to the tip node */
+struct ik_effector* e1 = ik_node_create_effector(tip);
+```
+
+This is short-hand for:
+```c
+ik_effector* e1 = ik_effector_create();
+ik_node_attach_effector(tip, e1); /* tip incref's e1 */
+```
+
+The most important fields that can be set on the effector are:
+
+```c
+e1->chain_length = N;
+e1->target_position = SomeTargetPos();
+e1->target_rotation = SomeTargetRot();
+e1->weight = SplineFunction();
+```
+
+A chain length of 1 would mean a single segment or "bone" is affected. Arms and legs typically have two bones, so you would set ```e1->chain_length = 2```. The default value is 0 which means all segments right down to the root node are affected.
+
+The target position and rotation are set in **local space**, where the target position is a 3-dimensional vector type and the rotation is a quaternion.
+
+The ```e1->weight``` parameter ranges from 0.0 to 1.0 and indicates how much influence it has on the tree to be solved. You can make use of this to smoothly transition in and out of IK solutions. For example, you might only want to use IK when your character's foot is touching the ground, but when they are taking a step forwards (lifting their foot off of the ground) you will want to transition from IK to FK until the foot touches the ground again.
+
+### Algorithms and chain termination
+
+Algorithms have two purposes.
+  1. For each effector, segments down to the next algorithm are affected. This means that if you attach an algorithm somewhere in the middle of the tree, then the chain will terminate at the algorithm node rather than the root node, even if ```e->chain_length``` is longer. This can be used as a tool to help partition your tree into different isolated parts, as a complex character rig will always have more than one IK chain in it.
+  2. Algorithms control solver parameters such as the solver type, tolerance, and maximum number of iterations to use.
+
+```c
+/* attach an algorithm to the base node */
+struct ik_algorithm* a1 = ik_node_create_algorithm(base, IK_TWO_BONE);
+```
+
+In the example we attach an algorithm to the base node, which causes a chain to be created between the effector on the tip node and the algorithm on the base node. The algorithm type is set to ```IK_TWO_BONE``` in the example, but you could also change it to a more general solver such as ```IK_FABRIK``` or ```IK_MSS```. You can use ```ik_algorithm_set_type()``` to change the algorithm later, however, this requires you to build a new solver before the changes take effect.
+
+You can change the following settings without having to build a new solver at any time:
+
+```c
+a1->max_iterations = 20;
+a1->tolerance = 1e-3;
+a1->features = ...;
+```
+
+Depending on the solver type you may want to tweak these differently. ```ik_node_create_algorithm()``` will initialize the algorithm with sane default values for you.
+
+FABRIK converges extremely quickly. You can sometimes get away with just 5 iterations. More realistically, you need around 20-50 iterations.
+
+MSS takes longer to converge, somewhere around 100-1000 iterations depending on the distribution of mass.
+
+Depending on your world scale, the tolerance should be set to something that is approximately a 10th to a 100th the size of the chain being solved. It is a trade-off between accuracy and solver speed, since the less accurate the result has to be, the earlier the solver can bail.
+
+You can enable and disable feature flags on the algorithm. These are:
+  + **IK\_ALGORITHM\_CONSTRAINTS**: Due to performance reasons, constraint support is disabled by default. If you plan on using constraints you will want to enable this.
+  + **IK\_ALGORITHM\_TARGET\_ROTATIONS**: When enabled, the effectors will try to match the target rotation (specified by ```e->target_rotation```) as well as the target position. When disabled, the solver will only try to reach the target's position.
+  + **IK\_ALGORITHM\_JOINT\_ROTATIONS**: (Enabled by default) Required for skinned models. When enabled, solvers that work entirely with positions (FABRIK, MSS) will calculate the correct joint rotations as a post processing step. When disabled, these solvers will only calculate positions and ```node->rotation``` will be left untouched. Solvers that require joint rotations will calculate them anyway (ONE\_BONE, TWO\_BONE, CCD).
+
+You can enable or disable features at any point by setting or clearing one of the appropriate flags listed above. Here is an example:
+
+```c
+a1->flags |= IK_ALGORITHM_CONSTRAINTS;  /* We want constraint support */
+a1->flags &= ~IK_ALGORITHM_TARGET_ROTATIONS;  /* We don't want to match the effector's target rotation */
+```
+
+### Solver
+
+Once the tree is created and you've attached all of the different bits and pieces, you can build a solver:
+
+```
+/* Now, create the solver */
+struct ik_solver* s1 = ik_solver_build(tree);
+IK_INCREF(s1);  /* again, we have to take ownership of the solver */
+```
+
+This parses the tree, isolates the different chains, allocates specific solvers for each algorithm, and bundles them all up into a single object which you can use to solve all chains at once.
 
