@@ -211,7 +211,8 @@ int main() {
     base->position = ...;
     mid->position = ...;
     /* etc */
-}```
+}
+```
 
 Here it becomes clear why ```ik_node_create()``` must return a borrowed reference. If the API included functions that returned new references mixed with functions that returned borrowed references, then the caller would have to somehow specify how they wish to acquire a reference (either by stealing it or by incref'ing it).
 
